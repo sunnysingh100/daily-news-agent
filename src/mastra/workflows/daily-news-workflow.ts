@@ -3,13 +3,20 @@ import {z} from "zod";
 import {perplexity} from "@ai-sdk/perplexity";
 import {generateText} from "ai";
 import nodemailer from "nodemailer";
+import {
+  clampImportance,
+  escapeHtml,
+  getCategoryColor,
+  NEWS_CATEGORIES,
+  normalizeCategory,
+} from "../utils/news";
 
 const newsItemSchema = z.object({
   title: z.string(),
   summary: z.string(),
   source: z.string(),
-  category: z.string(),
-  importance: z.number(),
+  category: z.enum(NEWS_CATEGORIES),
+  importance: z.number().min(1).max(10),
 });
 
 // Step 1: Fetch news using Perplexity
@@ -18,21 +25,14 @@ const fetchNewsStep = createStep({
   description:
     "Fetches the top 5 most important news items using Perplexity AI",
   inputSchema: z.object({
-    categories: z
-      .array(z.enum(["world", "india", "trade", "politics"]))
-      .optional(),
+    categories: z.array(z.enum(NEWS_CATEGORIES)).optional(),
   }),
   outputSchema: z.object({
     news: z.array(newsItemSchema),
     searchedAt: z.string(),
   }),
   execute: async ({inputData}) => {
-    const categories = inputData.categories || [
-      "world",
-      "india",
-      "trade",
-      "politics",
-    ];
+    const categories = inputData.categories || [...NEWS_CATEGORIES];
     const today = new Date().toLocaleDateString("en-US", {
       weekday: "long",
       year: "numeric",
@@ -70,18 +70,25 @@ Format your response as a JSON array with objects containing: title, summary, so
 
     const newsItems = JSON.parse(jsonMatch[0]);
 
-    const validatedNews = newsItems
-      .slice(0, 5)
-      .map((item: Record<string, unknown>) => ({
-        title: String(item.title || ""),
-        summary: String(item.summary || ""),
-        source: String(item.source || "Unknown"),
-        category: String(item.category || "world"),
-        importance: Number(item.importance) || 5,
-      }));
+    if (!Array.isArray(newsItems)) {
+      throw new Error("News response was not an array");
+    }
+
+    const normalizedNews = newsItems.slice(0, 5).map((item: Record<string, unknown>) => ({
+      title: String(item.title || ""),
+      summary: String(item.summary || ""),
+      source: String(item.source || "Unknown"),
+      category: normalizeCategory(String(item.category || "world")),
+      importance: clampImportance(Number(item.importance)),
+    }));
+
+    const parseResult = z.array(newsItemSchema).safeParse(normalizedNews);
+    if (!parseResult.success) {
+      throw new Error("News response failed schema validation");
+    }
 
     return {
-      news: validatedNews,
+      news: parseResult.data,
       searchedAt: new Date().toISOString(),
     };
   },
@@ -124,36 +131,26 @@ const sendEmailStep = createStep({
       day: "numeric",
     });
 
-    const getCategoryColor = (category: string): string => {
-      const colors: Record<string, string> = {
-        world: "#3b82f6",
-        india: "#f97316",
-        trade: "#10b981",
-        politics: "#8b5cf6",
-      };
-      return colors[category.toLowerCase()] || "#6b7280";
-    };
-
     const newsHtml = inputData.news
       .map(
         (item, index) => `
         <div style="margin-bottom: 24px; padding: 16px; background: #f8f9fa; border-radius: 8px; border-left: 4px solid ${getCategoryColor(item.category)};">
           <div style="margin-bottom: 8px;">
             <span style="background: ${getCategoryColor(item.category)}; color: white; padding: 4px 8px; border-radius: 4px; font-size: 12px; text-transform: uppercase;">
-              ${item.category}
+              ${escapeHtml(normalizeCategory(item.category))}
             </span>
             <span style="color: #666; font-size: 12px; margin-left: 8px;">
-              ⭐ Importance: ${item.importance}/10
+              ⭐ Importance: ${clampImportance(item.importance)}/10
             </span>
           </div>
           <h3 style="margin: 8px 0; color: #1a1a1a; font-size: 18px;">
-            ${index + 1}. ${item.title}
+            ${index + 1}. ${escapeHtml(item.title)}
           </h3>
           <p style="color: #444; line-height: 1.6; margin: 8px 0;">
-            ${item.summary}
+            ${escapeHtml(item.summary)}
           </p>
           <p style="color: #888; font-size: 12px; margin: 0;">
-            📰 Source: ${item.source}
+            📰 Source: ${escapeHtml(item.source)}
           </p>
         </div>
       `,
@@ -172,7 +169,7 @@ const sendEmailStep = createStep({
             <h1 style="color: #1a1a1a; margin: 0;">📰 Daily News Digest</h1>
             <p style="color: #666; margin: 8px 0 0 0;">${today}</p>
           </div>
-          
+
           <div style="margin-bottom: 24px;">
             <p style="color: #444; font-size: 14px;">
               Good morning! Here are the top 5 most important news stories for today.
@@ -216,9 +213,7 @@ export const dailyNewsWorkflow = createWorkflow({
   id: "daily-news-workflow",
   description: "Fetches top 5 important news and sends them via email",
   inputSchema: z.object({
-    categories: z
-      .array(z.enum(["world", "india", "trade", "politics"]))
-      .optional(),
+    categories: z.array(z.enum(NEWS_CATEGORIES)).optional(),
   }),
   outputSchema: z.object({
     success: z.boolean(),

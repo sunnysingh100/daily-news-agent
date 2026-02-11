@@ -2,13 +2,20 @@ import {createTool} from "@mastra/core/tools";
 import {z} from "zod";
 import {perplexity} from "@ai-sdk/perplexity";
 import {generateText} from "ai";
+import {
+  clampImportance,
+  NEWS_CATEGORIES,
+  normalizeCategory,
+} from "../utils/news";
 
 const newsItemSchema = z.object({
   title: z.string().describe("The headline of the news article"),
   summary: z.string().describe("A brief 2-3 sentence summary of the news"),
   source: z.string().describe("The source/publication of the news"),
-  category: z.string().describe("Category: world, india, trade, or politics"),
-  importance: z.number().describe("Importance score from 1-10"),
+  category: z
+    .enum(NEWS_CATEGORIES)
+    .describe("Category: world, india, trade, or politics"),
+  importance: z.number().min(1).max(10).describe("Importance score from 1-10"),
 });
 
 export const newsSearchTool = createTool({
@@ -17,8 +24,8 @@ export const newsSearchTool = createTool({
     "Searches for the latest news across world, India, trade, and politics categories and returns the top 5 most important news items",
   inputSchema: z.object({
     categories: z
-      .array(z.enum(["world", "india", "trade", "politics"]))
-      .default(["world", "india", "trade", "politics"])
+      .array(z.enum(NEWS_CATEGORIES))
+      .default([...NEWS_CATEGORIES])
       .describe("News categories to search"),
   }),
   outputSchema: z.object({
@@ -26,12 +33,7 @@ export const newsSearchTool = createTool({
     searchedAt: z.string(),
   }),
   execute: async (inputData) => {
-    const categories = inputData.categories || [
-      "world",
-      "india",
-      "trade",
-      "politics",
-    ];
+    const categories = inputData.categories || [...NEWS_CATEGORIES];
     const today = new Date().toLocaleDateString("en-US", {
       weekday: "long",
       year: "numeric",
@@ -70,6 +72,10 @@ Format your response as a JSON array with objects containing: title, summary, so
 
       const newsItems = JSON.parse(jsonMatch[0]);
 
+      if (!Array.isArray(newsItems)) {
+        throw new Error("News response was not an array");
+      }
+
       // Validate and limit to 5 items
       const validatedNews = newsItems
         .slice(0, 5)
@@ -77,12 +83,18 @@ Format your response as a JSON array with objects containing: title, summary, so
           title: String(item.title || ""),
           summary: String(item.summary || ""),
           source: String(item.source || "Unknown"),
-          category: String(item.category || "world"),
-          importance: Number(item.importance) || 5,
+          category: normalizeCategory(String(item.category || "world")),
+          importance: clampImportance(Number(item.importance)),
         }));
 
+      const parseResult = z.array(newsItemSchema).safeParse(validatedNews);
+
+      if (!parseResult.success) {
+        throw new Error("News response failed schema validation");
+      }
+
       return {
-        news: validatedNews,
+        news: parseResult.data,
         searchedAt: new Date().toISOString(),
       };
     } catch (error) {
