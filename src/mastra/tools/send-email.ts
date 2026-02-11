@@ -1,13 +1,20 @@
 import {createTool} from "@mastra/core/tools";
 import {z} from "zod";
 import nodemailer from "nodemailer";
+import {
+  clampImportance,
+  escapeHtml,
+  getCategoryColor,
+  NEWS_CATEGORIES,
+  normalizeCategory,
+} from "../utils/news";
 
 const newsItemSchema = z.object({
   title: z.string(),
   summary: z.string(),
   source: z.string(),
-  category: z.string(),
-  importance: z.number(),
+  category: z.enum(NEWS_CATEGORIES),
+  importance: z.number().min(1).max(10),
 });
 
 export const sendEmailTool = createTool({
@@ -29,13 +36,22 @@ export const sendEmailTool = createTool({
   }),
   execute: async (inputData) => {
     const {news, recipientEmail} = inputData;
+    const gmailUser = process.env.GMAIL_USER;
+    const gmailPass = process.env.GMAIL_APP_PASSWORD;
+
+    if (!gmailUser || !gmailPass) {
+      return {
+        success: false,
+        error: "Missing GMAIL_USER or GMAIL_APP_PASSWORD",
+      };
+    }
 
     // Create Gmail transporter
     const transporter = nodemailer.createTransport({
       service: "gmail",
       auth: {
-        user: process.env.GMAIL_USER,
-        pass: process.env.GMAIL_APP_PASSWORD,
+        user: gmailUser,
+        pass: gmailPass,
       },
     });
 
@@ -53,20 +69,20 @@ export const sendEmailTool = createTool({
         <div style="margin-bottom: 24px; padding: 16px; background: #f8f9fa; border-radius: 8px; border-left: 4px solid ${getCategoryColor(item.category)};">
           <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
             <span style="background: ${getCategoryColor(item.category)}; color: white; padding: 4px 8px; border-radius: 4px; font-size: 12px; text-transform: uppercase;">
-              ${item.category}
+              ${escapeHtml(normalizeCategory(item.category))}
             </span>
             <span style="color: #666; font-size: 12px;">
-              ⭐ Importance: ${item.importance}/10
+              ⭐ Importance: ${clampImportance(item.importance)}/10
             </span>
           </div>
           <h3 style="margin: 8px 0; color: #1a1a1a; font-size: 18px;">
-            ${index + 1}. ${item.title}
+            ${index + 1}. ${escapeHtml(item.title)}
           </h3>
           <p style="color: #444; line-height: 1.6; margin: 8px 0;">
-            ${item.summary}
+            ${escapeHtml(item.summary)}
           </p>
           <p style="color: #888; font-size: 12px; margin: 0;">
-            📰 Source: ${item.source}
+            📰 Source: ${escapeHtml(item.source)}
           </p>
         </div>
       `,
@@ -107,7 +123,7 @@ export const sendEmailTool = createTool({
 
     try {
       const info = await transporter.sendMail({
-        from: `"Daily News Agent" <${process.env.GMAIL_USER}>`,
+        from: `"Daily News Agent" <${gmailUser}>`,
         to: recipientEmail,
         subject: `📰 Daily News Digest - ${today}`,
         html: emailHtml,
@@ -126,13 +142,3 @@ export const sendEmailTool = createTool({
     }
   },
 });
-
-function getCategoryColor(category: string): string {
-  const colors: Record<string, string> = {
-    world: "#3b82f6",
-    india: "#f97316",
-    trade: "#10b981",
-    politics: "#8b5cf6",
-  };
-  return colors[category.toLowerCase()] || "#6b7280";
-}
